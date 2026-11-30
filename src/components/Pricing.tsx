@@ -3,19 +3,29 @@ import { Button } from "@/components/ui/button";
 import { Check, Sparkles, ArrowRight, Zap, Clock, Play } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useLanguage } from "@/i18n/LanguageContext";
-
-const PAYMENT_LINKS = [
-  "https://buy.stripe.com/14AeVdd62cMkeqNcQt1kA00", // Basic
-  "https://buy.stripe.com/aFa14n6HEfYwbeB2bP1kA01", // Professional
-  "https://buy.stripe.com/14AeVdd62cMkeqNcQt1kA00", // Premium
-];
+import { supabase } from "@/integrations/supabase/client";
+import { STRIPE_TIERS } from "@/lib/stripe-config";
+import { useToast } from "@/hooks/use-toast";
+import { useRef } from "react";
 
 const Pricing = () => {
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const openingCheckout = useRef(false);
 
-  const handlePlanClick = (planIndex: number) => {
-    window.open(PAYMENT_LINKS[planIndex], "_blank");
+  const handlePlanClick = async (planIndex: number) => {
+    if (planIndex === 2) { navigate("/request-demo"); return; }
+    if (openingCheckout.current) return;
+    openingCheckout.current = true;
+    try {
+      const priceId = [STRIPE_TIERS.basic.price_id, STRIPE_TIERS.professional.price_id][planIndex];
+      const { data, error } = await supabase.functions.invoke("create-checkout", { body: { priceId } });
+      if (error || data?.error || !data?.url) throw new Error(data?.error || "Checkout is temporarily unavailable.");
+      window.location.assign(data.url);
+    } catch (e) {
+      toast({ variant: "destructive", title: "Payment unavailable", description: e instanceof Error ? e.message : "Please try again." });
+    } finally { openingCheckout.current = false; }
   };
 
   const pricingPlans = [

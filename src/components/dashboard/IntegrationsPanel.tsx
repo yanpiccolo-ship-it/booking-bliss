@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import BusinessConnections from "./BusinessConnections";
 
 interface IntegrationsPanelProps {
   businessId: string | null;
@@ -18,7 +19,7 @@ const IntegrationsPanel = ({ businessId, onClose }: IntegrationsPanelProps) => {
   const [saving, setSaving] = useState(false);
 
   const baseUrl = window.location.origin;
-  const directLink = `${baseUrl}/b/${businessId}`;
+  const directLink = `${baseUrl}/b/${slug || businessId}`;
 
   const widgetCode = `<!-- FlowBooking Widget -->
 <div id="flowbooking-widget"></div>
@@ -37,7 +38,8 @@ const IntegrationsPanel = ({ businessId, onClose }: IntegrationsPanelProps) => {
   }, [businessId]);
 
   const loadSlug = async () => {
-    const { data } = await supabase.from("businesses").select("slug").eq("id", businessId!).single();
+    if (!businessId) return;
+    const { data } = await supabase.from("businesses").select("slug").eq("id", businessId).single();
     if (data?.slug) setSlug(data.slug);
   };
 
@@ -76,6 +78,7 @@ const IntegrationsPanel = ({ businessId, onClose }: IntegrationsPanelProps) => {
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-foreground">Integraciones</h2>
       </div>
+      {businessId && <BusinessConnections businessId={businessId} />}
 
       {/* Custom Slug */}
       <div className="p-4 rounded-2xl border border-border bg-card space-y-3">

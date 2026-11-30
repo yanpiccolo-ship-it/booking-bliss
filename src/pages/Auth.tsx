@@ -55,11 +55,15 @@ const Auth = () => {
       if (priceId) {
         try {
           const { data, error } = await supabase.functions.invoke("create-checkout", { body: { priceId } });
-          if (!error && data?.url) {
+          if (!error && !data?.error && data?.url) {
             window.location.href = data.url;
             return;
           }
-        } catch {}
+          throw new Error(data?.error || "Checkout is unavailable. No payment has been taken.");
+        } catch (e) {
+          toast({variant: "destructive", title: "Payment unavailable", description: e instanceof Error ? e.message : "Please try again."});
+          return;
+        }
       }
     }
     navigate("/dashboard");
@@ -154,7 +158,7 @@ const Auth = () => {
 
     setLoading(true);
     try {
-      const redirectUrl = nextPath ? `${window.location.origin}${nextPath}` : `${window.location.origin}/dashboard`;
+      const redirectUrl = pendingPlan !== null ? `${window.location.origin}/auth?plan=${encodeURIComponent(pendingPlan)}` : nextPath ? `${window.location.origin}${nextPath}` : `${window.location.origin}/auth`;
       
       const { error } = await supabase.auth.signUp({
         email,

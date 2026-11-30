@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import Stripe from "https://esm.sh/stripe@18.5.0";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { billingPlan, BILLING_ORIGIN, requiresSignedEvent } from "../_shared/billing-policy.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -37,15 +38,14 @@ serve(async (req) => {
     const sig = req.headers.get("stripe-signature");
     const webhookSecret = Deno.env.get("STRIPE_WEBHOOK_SECRET");
 
+    if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    if (!webhookSecret) return new Response("Payment verification is not configured", { status: 503 });
+    if (!requiresSignedEvent(webhookSecret, sig) || !sig) return new Response("Signature required", { status: 400 });
     let event: Stripe.Event;
-
-    if (webhookSecret && sig) {
-      event = stripe.webhooks.constructEvent(body, sig, webhookSecret);
-      log("Webhook verified", { type: event.type });
-    } else {
-      // Fallback: parse without verification (dev mode)
-      event = JSON.parse(body) as Stripe.Event;
-      log("Webhook parsed (unverified)", { type: event.type });
+    try {
+      event = await stripe.webhooks.constructEventAsync(body, sig, webhookSecret, undefined, Stripe.createSubtleCryptoProvider());
+    } catch {
+      return new Response("Invalid payment signature", { status: 400 });
     }
 
     switch (event.type) {
@@ -84,10 +84,10 @@ serve(async (req) => {
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    log("ERROR", { message: msg });
-    return new Response(JSON.stringify({ error: msg }), {
+    log("Payment processing failed");
+    return new Response(JSON.stringify({ error: "Payment processing failed" }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
-      status: 400,
+      status: 500,
     });
   }
 });
@@ -97,68 +97,37 @@ async function handleCheckoutCompleted(
   supabase: any,
   session: Stripe.Checkout.Session
 ) {
-  const email = session.customer_email || session.customer_details?.email;
-  const customerId = session.customer as string;
-  const subscriptionId = session.subscription as string;
-
-  if (!email) {
-    log("No email found in checkout session");
-    return;
-  }
-
-  log("Processing checkout", { email, customerId, subscriptionId });
-
-  // 1. Check if user already exists
-  const { data: existingUsers } = await supabase.auth.admin.listUsers();
+  if (session.payment_status !== "paid" || session.mode !== "subscription") return;
+  const email = (session.customer_email || session.customer_details?.email)?.toLowerCase();
+  if (!email || typeof session.customer !== "string" || typeof session.subscription !== "string") throw new Error("Missing payment identity");
+  const customerId = session.customer;
+  const subscriptionId = session.subscription;
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  const price = subscription.items.data[0]?.price;
+  const plan = billingPlan(price?.id);
+  if (!plan || !price || price.unit_amount !== plan.monthly || price.currency !== "eur") throw new Error("Subscription outside approved catalog");
+  if (subscription.status !== "active") return;
+  const tierName = plan.tier;
   let userId: string | null = null;
-  const existingUser = existingUsers?.users?.find(
-    (u: any) => u.email === email
-  );
-
-  if (existingUser) {
-    userId = existingUser.id;
-    log("Existing user found", { userId });
-  } else {
-    // 2. Create user with temporary password
-    const tempPassword = `FB_${crypto.randomUUID().slice(0, 12)}!`;
-    const { data: newUser, error: createError } = await supabase.auth.admin.createUser({
-      email,
-      password: tempPassword,
-      email_confirm: true,
-    });
-    if (createError) {
-      log("Error creating user", { error: createError.message });
-      return;
-    }
-    userId = newUser.user.id;
-    log("User created", { userId });
-
-    // 3. Create profile
-    await supabase.from("profiles").insert({
-      user_id: userId,
-      display_name: session.customer_details?.name || email.split("@")[0],
-      language: "es",
-    });
-
-    // 4. Assign business_owner role
-    await supabase.from("user_roles").insert({
-      user_id: userId,
-      role: "business_owner",
-    });
+  // Paginate to avoid duplicate users once the platform exceeds the first auth page.
+  for (let page = 1; ; page++) {
+    const {data,error} = await supabase.auth.admin.listUsers({page,perPage:100});
+    if(error) throw error;
+    const found = data.users.find((u: any) => u.email?.toLowerCase() === email);
+    if(found) { userId = found.id; break; }
+    if(data.users.length < 100) break;
   }
-
-  // 5. Get subscription details to determine tier
-  let tierName = "basico";
-  if (subscriptionId) {
-    try {
-      const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-      const productId = subscription.items.data[0]?.price?.product as string;
-      tierName = PRODUCT_TIER_MAP[productId] || "basico";
-      log("Determined tier", { productId, tierName });
-    } catch (e) {
-      log("Could not retrieve subscription", { error: String(e) });
-    }
+  if(!userId) {
+    // Invite: never silently confirm email or create a password unknown to the customer.
+    const {data,error}=await supabase.auth.admin.inviteUserByEmail(email,{redirectTo:`${BILLING_ORIGIN}/auth`});
+    if(error || !data.user) throw error || new Error("Account invitation failed");
+    userId=data.user.id;
+    const {error:profileError}=await supabase.from("profiles").upsert({user_id:userId,display_name:session.customer_details?.name || email.split("@")[0],language:"en"},{onConflict:"user_id"});
+    if(profileError) throw profileError;
   }
+  const {data:role,error:roleReadError}=await supabase.from("user_roles").select("id").eq("user_id",userId).eq("role","business_owner").maybeSingle();
+  if(roleReadError) throw roleReadError;
+  if(!role) { const {error}=await supabase.from("user_roles").insert({user_id:userId,role:"business_owner"}); if(error) throw error; }
 
   // 6. Check if business exists
   const { data: existingBusiness } = await supabase
@@ -190,8 +159,7 @@ async function handleCheckoutCompleted(
       .single();
 
     if (bizError) {
-      log("Error creating business", { error: bizError.message });
-      return;
+      throw bizError;
     }
     businessId = newBusiness.id;
 
@@ -212,8 +180,7 @@ async function handleCheckoutCompleted(
     .maybeSingle();
 
   if (!membership) {
-    log("No membership found for tier", { tierName });
-    return;
+    throw new Error("Membership catalog missing");
   }
 
   // 8. Upsert business_membership
@@ -234,12 +201,14 @@ async function handleCheckoutCompleted(
   };
 
   if (existingMembership) {
-    await supabase
+    const {error} = await supabase
       .from("business_memberships")
       .update({ ...membershipData, updated_at: now })
       .eq("id", existingMembership.id);
+    if(error) throw error;
   } else {
-    await supabase.from("business_memberships").insert(membershipData);
+    const {error} = await supabase.from("business_memberships").insert(membershipData);
+    if(error) throw error;
   }
 
   log("Subscription activated", { businessId, tierName, status: "active" });
@@ -257,10 +226,11 @@ async function updateSubscriptionStatus(
     .maybeSingle();
 
   if (membership) {
-    await supabase
+    const {error} = await supabase
       .from("business_memberships")
       .update({ status, updated_at: new Date().toISOString() })
       .eq("id", membership.id);
+    if(error) throw error;
     log("Subscription status updated", { stripeCustomerId, status });
   }
 }
