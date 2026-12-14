@@ -10,20 +10,23 @@ const HeroVideo = () => {
   const navigate = useNavigate();
 
   return (
-    <section className="relative min-h-screen overflow-hidden">
+    <section className="relative overflow-hidden bg-foreground pt-20 lg:pt-0">
       {/* Header Image Background */}
-      <div className="absolute inset-0 z-0">
+      <div className="relative z-0">
         <img
           src={heroRiviera.url}
           alt="Riviera lifestyle"
-          className="w-full h-full object-cover"
+          width={1376}
+          height={768}
+          fetchPriority="high"
+          className="block h-auto w-full object-contain"
         />
         {/* Overlay */}
-        <div className="absolute inset-0 bg-gradient-to-b from-foreground/60 via-foreground/40 to-foreground/80" />
+        <div className="absolute inset-0 hidden bg-gradient-to-r from-foreground/80 via-foreground/40 to-transparent lg:block" />
       </div>
 
       {/* Content */}
-      <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 min-h-screen flex flex-col justify-center pt-20 lg:pt-0">
+      <div className="relative z-10 container mx-auto flex flex-col justify-center px-4 py-10 sm:px-6 sm:py-12 lg:absolute lg:inset-0 lg:px-8 lg:pb-8 lg:pt-24">
         <div className="max-w-4xl">
           <motion.div
             initial={{ opacity: 0, y: 30 }}
@@ -36,7 +39,7 @@ const HeroVideo = () => {
             </span>
 
             {/* Headline - Apple style: large, bold, left-aligned */}
-            <h1 className="font-display text-3xl sm:text-5xl lg:text-6xl xl:text-7xl font-bold text-background leading-[1.1] mb-6 sm:mb-8">
+            <h1 className="font-display text-3xl sm:text-5xl lg:text-5xl xl:text-6xl 2xl:text-7xl font-bold text-background leading-[1.1] mb-6 sm:mb-8">
               {t.hero.title}
               <br />
               <span className="italic font-light">{t.hero.titleHighlight}</span>
@@ -75,7 +78,7 @@ const HeroVideo = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 1.5 }}
-          className="hidden sm:block absolute bottom-10 left-1/2 -translate-x-1/2"
+          className="hidden xl:block absolute bottom-6 left-1/2 -translate-x-1/2"
         >
           <motion.div
             animate={{ y: [0, 8, 0] }}
